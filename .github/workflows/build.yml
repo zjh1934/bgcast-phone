@@ -1,0 +1,78 @@
+name: 构建手机端 APK
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # 必须与 RelayService.SERVER_VERSION 保持一致；升级版本前请核对 scrcpy 协议是否有变化
+  SCRCPY_VERSION: "4.0"
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: 下载 scrcpy-server（官方发布包，打进 APK 的 assets）
+        run: |
+          mkdir -p app/src/main/assets
+          curl -fL --retry 3 --retry-delay 2 \
+            -o app/src/main/assets/scrcpy-server.jar \
+            "https://github.com/Genymobile/scrcpy/releases/download/v${SCRCPY_VERSION}/scrcpy-server-v${SCRCPY_VERSION}"
+          ls -l app/src/main/assets/scrcpy-server.jar
+          sha256sum app/src/main/assets/scrcpy-server.jar
+          unzip -l app/src/main/assets/scrcpy-server.jar | grep -q classes.dex
+
+      - name: 安装 Gradle 8.9
+        run: |
+          wget -q https://services.gradle.org/distributions/gradle-8.9-bin.zip -O /tmp/gradle.zip
+          unzip -q /tmp/gradle.zip -d "$HOME"
+          echo "$HOME/gradle-8.9/bin" >> "$GITHUB_PATH"
+
+      - name: 准备 Android SDK
+        run: |
+          SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          echo "ANDROID_HOME=$SDK" >> "$GITHUB_ENV"
+          SM="$SDK/cmdline-tools/latest/bin/sdkmanager"
+          if [ -x "$SM" ]; then
+            yes | "$SM" --licenses >/dev/null 2>&1 || true
+            "$SM" "platforms;android-34" "build-tools;34.0.0" >/dev/null 2>&1 || true
+          fi
+
+      - name: 编译 Release APK
+        run: gradle --no-daemon --stacktrace -PversionCode=${{ github.run_number }} :app:assembleRelease
+
+      - name: 整理产物
+        run: |
+          mkdir -p dist
+          cp app/build/outputs/apk/release/app-release.apk dist/bgcast-phone.apk
+          ls -l dist
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bgcast-phone
+          path: dist/bgcast-phone.apk
+
+      - name: 发布到固定地址（Release 标签 latest）
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release delete latest --cleanup-tag -y || true
+          gh release create latest dist/bgcast-phone.apk --target "$GITHUB_SHA" --latest \
+            --title "最新版（构建 #${{ github.run_number }}）" \
+            --notes "包名固定 com.bgcast.phone、签名固定，下载后直接覆盖安装即可升级，无需卸载。需要 Shizuku。"
