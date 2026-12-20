@@ -25,9 +25,13 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Random;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipFile;
 
@@ -54,6 +58,10 @@ public class RelayService extends IRelayService.Stub {
     static final int ST_CASTING = 2;
     static final int ST_ERROR = 3;
     static final int ST_PIN = 4;
+
+    /** 投屏方式：后台虚拟屏（应用在后台屏幕里跑）/ 镜像本机屏幕（应用留在手机上，手机照常操作）。 */
+    static final int MODE_VIRTUAL = 0;
+    static final int MODE_MIRROR = 1;
 
     private final Object lock = new Object();
     private volatile IRelayCallback callback;
@@ -83,10 +91,10 @@ public class RelayService extends IRelayService.Stub {
     @Override
     public void startCast(String tvHost, int tvPort, String pin, String apkPath, String pkg, String label,
                           int width, int height, int dpi, int bitrate, int fps, int audioMode,
-                          boolean forceStop) {
+                          boolean forceStop, int castMode, boolean gate) {
         Session old;
         Session s = new Session(tvHost, tvPort, pin, apkPath, pkg, label, width, height, dpi, bitrate, fps,
-                audioMode, forceStop);
+                audioMode, forceStop, castMode, gate);
         synchronized (lock) {
             old = session;
             session = s;
@@ -170,6 +178,22 @@ public class RelayService extends IRelayService.Stub {
         return state;
     }
 
+    @Override
+    public void gesture(int kind, float u, float v) {
+        Session s = session;
+        if (s != null) {
+            s.gesture(kind, u, v);
+        }
+    }
+
+    @Override
+    public void rotateScreen() {
+        Session s = session;
+        if (s != null) {
+            s.rotateScreen();
+        }
+    }
+
     // --------------------------------------------------------- helpers
 
     private void stopInternal(String why) {
@@ -228,6 +252,38 @@ public class RelayService extends IRelayService.Stub {
             s.close();
         } catch (Throwable ignored) {
         }
+    }
+
+    /** 以当前(shell)身份执行一条命令，返回标准输出；超时或出错返回 null。 */
+    private static String sh(String cmd, long timeoutMs) {
+        try {
+            Process p = new ProcessBuilder("sh", "-c", cmd).redirectErrorStream(true).start();
+            if (!p.waitFor(timeoutMs, TimeUnit.MILLISECONDS)) {
+                p.destroy();
+                return null;
+            }
+            BufferedReader br = new BufferedReader(new InputStreamReader(p.getInputStream(), UTF8));
+            StringBuilder sb = new StringBuilder();
+            String line;
+            while ((line = br.readLine()) != null) {
+                sb.append(line).append('\n');
+            }
+            return sb.toString().trim();
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    private static final Pattern FG_PATTERN = Pattern.compile("ActivityRecord\\{[0-9a-fA-F]+ u\\d+ ([A-Za-z0-9_.]+)/");
+
+    /** 当前前台应用的包名；取不到返回 null。 */
+    private static String foregroundPackage() {
+        String out = sh("dumpsys activity activities | grep -m1 -E 'topResumedActivity|mResumedActivity'", 2500);
+        if (out == null || out.length() == 0) {
+            return null;
+        }
+        Matcher m = FG_PATTERN.matcher(out);
+        return m.find() ? m.group(1) : null;
     }
 
     private static byte[] wire(int type, byte[] payload) {
@@ -370,8 +426,18 @@ public class RelayService extends IRelayService.Stub {
         final int fps;
         final int audioMode;
         final boolean forceStop;
+        final int mode;
+        final boolean gate;
         final String scidHex;
         final String previewToken;
+        volatile String targetPkg;
+        volatile boolean paused;
+        volatile boolean rotationTouched;
+        volatile long graceUntil;
+        volatile boolean seenTarget;
+        String origAuto = "1";
+        String origUser = "0";
+        final ExecutorService gestureExec = Executors.newSingleThreadExecutor();
 
         volatile boolean closed;
         volatile boolean gotAll;
@@ -398,7 +464,8 @@ public class RelayService extends IRelayService.Stub {
         final ArrayList<String> procLog = new ArrayList<String>();
 
         Session(String tvHost, int tvPort, String pin, String apkPath, String pkg, String label, int width,
-                int height, int dpi, int bitrate, int fps, int audioMode, boolean forceStop) {
+                int height, int dpi, int bitrate, int fps, int audioMode, boolean forceStop, int mode,
+                boolean gate) {
             this.tvHost = tvHost;
             this.tvPort = tvPort;
             this.pin = pin;
@@ -412,6 +479,9 @@ public class RelayService extends IRelayService.Stub {
             this.fps = fps;
             this.audioMode = audioMode;
             this.forceStop = forceStop;
+            this.mode = mode;
+            this.gate = gate;
+            this.targetPkg = pkg;
             int scid = 0x5bc00000 | new Random().nextInt(0x100000);
             this.scidHex = String.format("%08x", scid);
             this.previewToken = Long.toHexString(new SecureRandom().nextLong() & Long.MAX_VALUE);
@@ -574,15 +644,23 @@ public class RelayService extends IRelayService.Stub {
             c.add("video_codec=h264");
             c.add("video_bit_rate=" + bitrate);
             c.add("max_fps=" + fps);
-            c.add("new_display=" + width + "x" + height + "/" + dpi);
-            c.add("start_app=" + (forceStop ? "+" : "") + pkg0);
+            if (mode == MODE_MIRROR) {
+                // 镜像本机屏幕：不建虚拟屏；应用直接在手机上打开（不加 + ，不重启）
+                c.add("max_size=" + Math.max(width, height));
+                c.add("start_app=" + pkg0);
+            } else {
+                c.add("new_display=" + width + "x" + height + "/" + dpi);
+                c.add("start_app=" + (forceStop ? "+" : "") + pkg0);
+            }
             if (audioMode != 2) {
                 c.add("audio_codec=raw");
             }
             if (!minimal) {
                 c.add("video_codec_options=i-frame-interval=2");
-                c.add("vd_system_decorations=false");
-                c.add("display_ime_policy=hide");
+                if (mode != MODE_MIRROR) {
+                    c.add("vd_system_decorations=false");
+                    c.add("display_ime_policy=hide");
+                }
                 if (audioMode == 0 && Build.VERSION.SDK_INT >= 33) {
                     c.add("audio_source=playback");
                     c.add("audio_dup=true");
@@ -757,11 +835,84 @@ public class RelayService extends IRelayService.Stub {
                         return;
                     }
                     if (!closed && !gotFirst) {
-                        close("虚拟屏里一直没有画面：这个应用可能没能在后台虚拟屏上启动。\n"
-                                + "可以在设置里打开「投屏前重启应用」，或换一个应用试试。\n" + tailLog(), ST_ERROR);
+                        if (mode == MODE_MIRROR) {
+                            close("一直没有收到手机屏幕画面。\n" + tailLog(), ST_ERROR);
+                        } else {
+                            close("虚拟屏里一直没有画面：这个应用可能没能在后台虚拟屏上启动。\n"
+                                    + "可以在设置里打开「投屏前重启应用」，或换一个应用试试，"
+                                    + "也可以改用「镜像」方式。\n" + tailLog(), ST_ERROR);
+                        }
                     }
                 }
             }, "relay-watchdog").start();
+            if (mode == MODE_MIRROR && gate) {
+                graceUntil = System.currentTimeMillis() + 8000;
+                new Thread(new Runnable() {
+                    @Override
+                    public void run() {
+                        fgWatcher();
+                    }
+                }, "relay-fg").start();
+            }
+        }
+
+        /** 镜像模式「只投所选应用」：前台不是所选应用时暂停推流，回来后自动继续。 */
+        private void fgWatcher() {
+            int unknown = 0;
+            while (!closed) {
+                try {
+                    Thread.sleep(700);
+                } catch (InterruptedException e) {
+                    return;
+                }
+                if (closed) {
+                    return;
+                }
+                String pkg = foregroundPackage();
+                if (pkg == null) {
+                    unknown++;
+                    if (unknown == 5) {
+                        log("无法判断前台应用，镜像不做「只投所选应用」限制");
+                        setPaused(false);
+                    }
+                    continue;
+                }
+                unknown = 0;
+                if (pkg.startsWith("com.android.systemui")) {
+                    continue; // 下拉通知栏/音量条不算离开应用
+                }
+                if (pkg.equals(targetPkg)) {
+                    seenTarget = true;
+                    graceUntil = 0;
+                    setPaused(false);
+                } else if (System.currentTimeMillis() >= graceUntil) {
+                    if (!seenTarget) {
+                        // 宽限期过了，还从没在前台检测到过所选应用：说明这台手机上前台检测不可靠，
+                        // 与其误暂停，不如放弃「只投所选应用」。
+                        log("前台检测不可靠（始终没检测到 " + targetPkg + "，当前为 " + pkg + "），放弃只投所选应用");
+                        setPaused(false);
+                        return;
+                    }
+                    setPaused(true);
+                }
+            }
+        }
+
+        private void setPaused(boolean p) {
+            if (paused == p) {
+                return;
+            }
+            paused = p;
+            log(p ? "镜像暂停：前台不是所选应用" : "镜像继续");
+            Viewer t = tv;
+            if (t != null) {
+                t.send(new Wire(Wire.CTRL, wire(Proto.T_PAUSE, new byte[]{(byte) (p ? 1 : 0)}), false));
+                if (!p) {
+                    t.waitKey = true;
+                    lastKeyReq = 0;
+                    requestKeyframe();
+                }
+            }
         }
 
         private void videoPump() {
@@ -936,6 +1087,13 @@ public class RelayService extends IRelayService.Stub {
         }
 
         void injectTouch(int action, float u, float v) {
+            if (paused) {
+                return;
+            }
+            touchRaw(action, u, v);
+        }
+
+        private void touchRaw(int action, float u, float v) {
             int w = curW;
             int h = curH;
             if (w <= 0 || h <= 0 || ctl == null) {
@@ -963,7 +1121,7 @@ public class RelayService extends IRelayService.Stub {
         }
 
         void injectKey(int action, int keycode, int repeat) {
-            if (ctl == null) {
+            if (ctl == null || paused) {
                 return;
             }
             if (action == 0) {
@@ -973,15 +1131,153 @@ public class RelayService extends IRelayService.Stub {
         }
 
         void pasteText(String text) {
+            if (paused) {
+                return;
+            }
             wakeIfNeeded();
             writeCtl(Ctl.setClipboard(text, true));
         }
 
         void switchApp(String p, String l, boolean fs) {
             label = l;
+            targetPkg = p;
+            seenTarget = false;
+            graceUntil = System.currentTimeMillis() + 6000;
             wakeIfNeeded();
-            writeCtl(Ctl.startApp((fs ? "+" : "") + p));
+            boolean restart = fs && mode != MODE_MIRROR; // 镜像模式绝不重启应用
+            writeCtl(Ctl.startApp((restart ? "+" : "") + p));
             sendTitle(l);
+        }
+
+        // ------------------------------------------------ 手势 / 横竖屏
+
+        private float clamp01(float x) {
+            return x < 0f ? 0f : (x > 1f ? 1f : x);
+        }
+
+        /** 电视遥控器/手机界面发来的手势（点击、上下左右滑、长按）。顺序执行，避免互相打架。 */
+        void gesture(int kind, float u, float v) {
+            if (ctl == null || closed || paused) {
+                return;
+            }
+            final int k = kind;
+            final float uu = clamp01(u);
+            final float vv = clamp01(v);
+            try {
+                gestureExec.execute(new Runnable() {
+                    @Override
+                    public void run() {
+                        runGesture(k, uu, vv);
+                    }
+                });
+            } catch (Throwable ignored) {
+            }
+        }
+
+        private void runGesture(int kind, float u, float v) {
+            try {
+                wakeIfNeeded();
+                float vh = Math.max(0.25f, Math.min(0.75f, v));
+                switch (kind) {
+                    case Proto.G_TAP:
+                        tap(u, v);
+                        break;
+                    case Proto.G_DOUBLE_TAP:
+                        tap(u, v);
+                        Thread.sleep(90);
+                        tap(u, v);
+                        break;
+                    case Proto.G_LONG_PRESS:
+                        touchRaw(0, u, v);
+                        Thread.sleep(700);
+                        touchRaw(1, u, v);
+                        break;
+                    case Proto.G_SWIPE_UP:
+                        swipe(u, 0.78f, u, 0.22f, 220);
+                        break;
+                    case Proto.G_SWIPE_DOWN:
+                        swipe(u, 0.22f, u, 0.78f, 220);
+                        break;
+                    case Proto.G_SWIPE_LEFT:
+                        swipe(0.80f, vh, 0.20f, vh, 220);
+                        break;
+                    case Proto.G_SWIPE_RIGHT:
+                        swipe(0.20f, vh, 0.80f, vh, 220);
+                        break;
+                    default:
+                        break;
+                }
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        }
+
+        private void tap(float u, float v) throws InterruptedException {
+            touchRaw(0, u, v);
+            Thread.sleep(60);
+            touchRaw(1, u, v);
+        }
+
+        private void swipe(float u0, float v0, float u1, float v1, int durMs) throws InterruptedException {
+            final int steps = 11;
+            touchRaw(0, u0, v0);
+            for (int i = 1; i <= steps; i++) {
+                Thread.sleep(durMs / steps);
+                float t = (float) i / steps;
+                touchRaw(2, u0 + (u1 - u0) * t, v0 + (v1 - v0) * t);
+            }
+            touchRaw(1, u1, v1);
+        }
+
+        /** 一键切换横/竖屏。虚拟屏：让 scrcpy 旋转那块屏；镜像：锁定手机屏幕方向（结束时还原）。 */
+        void rotateScreen() {
+            if (ctl == null || closed || paused) {
+                return;
+            }
+            if (mode == MODE_VIRTUAL) {
+                writeCtl(Ctl.rotateDevice());
+                return;
+            }
+            new Thread(new Runnable() {
+                @Override
+                public void run() {
+                    rotateMirror();
+                }
+            }, "relay-rotate").start();
+        }
+
+        private void rotateMirror() {
+            if (!rotationTouched) {
+                String a = sh("settings get system accelerometer_rotation", 2500);
+                String u = sh("settings get system user_rotation", 2500);
+                if (a != null && a.length() > 0) {
+                    origAuto = a;
+                }
+                if (u != null && u.length() > 0) {
+                    origUser = u;
+                }
+                rotationTouched = true;
+            }
+            int target = curW > curH ? 0 : 1; // 现在是横屏就转竖屏，反之亦然
+            String r = sh("wm user-rotation lock " + target, 3500);
+            log("rotate mirror -> " + target + " (" + r + ")");
+            String low = r == null ? "" : r.toLowerCase();
+            if (r == null || low.contains("unknown") || low.contains("error") || low.contains("usage")) {
+                sh("settings put system accelerometer_rotation 0; settings put system user_rotation " + target, 3500);
+            }
+        }
+
+        private void restoreRotation() {
+            if (!rotationTouched) {
+                return;
+            }
+            rotationTouched = false;
+            if ("1".equals(origAuto.trim())) {
+                sh("wm user-rotation free || settings put system accelerometer_rotation 1", 3500);
+            } else {
+                sh("settings put system user_rotation " + origUser.trim()
+                        + "; settings put system accelerometer_rotation 0", 3500);
+            }
         }
 
         void requestKeyframe() {
@@ -1029,6 +1325,15 @@ public class RelayService extends IRelayService.Stub {
             } catch (Throwable ignored) {
             }
             killProc();
+            gestureExec.shutdownNow();
+            if (rotationTouched) {
+                new Thread(new Runnable() {
+                    @Override
+                    public void run() {
+                        restoreRotation();
+                    }
+                }, "relay-rot-restore").start();
+            }
             synchronized (lock) {
                 if (session == this) {
                     session = null;
@@ -1085,6 +1390,9 @@ public class RelayService extends IRelayService.Stub {
             void send(Wire w) {
                 if (closed) {
                     return;
+                }
+                if (isTv && paused && (w.kind == Wire.VIDEO || w.kind == Wire.AUDIO)) {
+                    return; // 镜像暂停期间：电视上什么都不显示、不出声
                 }
                 if (w.kind == Wire.VIDEO) {
                     if (waitKey) {
@@ -1153,6 +1461,10 @@ public class RelayService extends IRelayService.Stub {
                             injectKey(m[0] & 0xff, Proto.i32(m, 1), Proto.i32(m, 5));
                         } else if (t[0] == Proto.T_NEED_KEYFRAME) {
                             requestKeyframe();
+                        } else if (t[0] == Proto.T_GESTURE && m.length >= 9) {
+                            gesture(m[0] & 0xff, Proto.f32(m, 1), Proto.f32(m, 5));
+                        } else if (t[0] == Proto.T_ROTATE) {
+                            rotateScreen();
                         }
                     }
                 } catch (Throwable t) {

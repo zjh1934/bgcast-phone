@@ -21,6 +21,9 @@ final class Prefs {
             "高清 · 1080p 30帧 · 10Mbps",
             "超清 · 1080p 60帧 · 16Mbps",
     };
+    /** 镜像模式下视频长边的上限（像素），与画质档位一一对应。 */
+    static final int[] MIRROR_MAX = {1280, 1600, 1920, 1920};
+
     static final String[] AUDIO_NAMES = {
             "电视和手机同时出声（推荐，来电铃声不受影响）",
             "只在电视出声（手机整机静音，包括来电铃声）",
@@ -47,6 +50,25 @@ final class Prefs {
 
     static void setAudio(Context c, int a) {
         sp(c).edit().putInt("audio", a).apply();
+    }
+
+    /** 投屏方式：RelayService.MODE_MIRROR（默认）或 MODE_VIRTUAL。 */
+    static int mode(Context c) {
+        return sp(c).getInt("mode", RelayService.MODE_MIRROR) == RelayService.MODE_VIRTUAL
+                ? RelayService.MODE_VIRTUAL : RelayService.MODE_MIRROR;
+    }
+
+    static void setMode(Context c, int m) {
+        sp(c).edit().putInt("mode", m).apply();
+    }
+
+    /** 镜像时只投所选应用：离开该应用，电视自动暂停。 */
+    static boolean gate(Context c) {
+        return sp(c).getBoolean("gate", true);
+    }
+
+    static void setGate(Context c, boolean v) {
+        sp(c).edit().putBoolean("gate", v).apply();
     }
 
     static boolean restart(Context c) {

@@ -317,6 +317,22 @@ public class RemoteActivity extends Activity
                 client.restartApp();
             }
         }), keyButton("▼", 20), keyButton("播放/暂停", 85)));
+        pad.addView(padRow(actionButton("上滑（下一个）", new Runnable() {
+            @Override
+            public void run() {
+                client.gesture(Proto.G_SWIPE_UP, 0.5f, 0.5f);
+            }
+        }), actionButton("下滑（上一个）", new Runnable() {
+            @Override
+            public void run() {
+                client.gesture(Proto.G_SWIPE_DOWN, 0.5f, 0.5f);
+            }
+        }), actionButton("横/竖屏", new Runnable() {
+            @Override
+            public void run() {
+                client.rotateScreen();
+            }
+        })));
         return pad;
     }
 

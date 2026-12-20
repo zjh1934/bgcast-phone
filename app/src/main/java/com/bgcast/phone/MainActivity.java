@@ -73,6 +73,10 @@ public class MainActivity extends Activity implements RelayClient.Listener {
     private RelayClient client;
     private LinearLayout header;
     private TextView tvShizuku;
+    private Button btnRemote;
+    private Button chipMirror;
+    private Button chipVirtual;
+    private TextView modeHint;
     private Button btnShizuku;
     private LinearLayout tvBox;
     private TextView tvHint;
@@ -82,6 +86,7 @@ public class MainActivity extends Activity implements RelayClient.Listener {
     private TextView setQuality;
     private TextView setAudio;
     private TextView setRestart;
+    private TextView setGate;
     private EditText search;
     private RowAdapter adapter;
 
@@ -154,8 +159,32 @@ public class MainActivity extends Activity implements RelayClient.Listener {
 
         header.addView(label("后台投屏", 26, Color.WHITE, true));
         TextView sub = label("把手机里的某个 App 放到后台虚拟屏上运行，并投到电视；手机前台照常使用", 13, C_SUB, false);
-        sub.setPadding(0, dp(2), 0, dp(14));
+        sub.setPadding(0, dp(2), 0, dp(10));
         header.addView(sub);
+
+        LinearLayout modeCard = card();
+        modeCard.addView(label("投屏方式", 14, Color.WHITE, true));
+        LinearLayout chips = new LinearLayout(this);
+        chips.setOrientation(LinearLayout.HORIZONTAL);
+        chipMirror = button("镜像（手机照常操作）", new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                chooseMode(RelayService.MODE_MIRROR);
+            }
+        });
+        chipVirtual = button("后台（手机另做别的）", new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                chooseMode(RelayService.MODE_VIRTUAL);
+            }
+        });
+        chips.addView(chipMirror);
+        chips.addView(chipVirtual);
+        modeCard.addView(chips);
+        modeHint = label("", 12, C_SUB, false);
+        modeHint.setPadding(0, dp(6), 0, 0);
+        modeCard.addView(modeHint);
+        header.addView(modeCard);
 
         LinearLayout sz = card();
         tvShizuku = label("", 14, Color.WHITE, false);
@@ -201,12 +230,13 @@ public class MainActivity extends Activity implements RelayClient.Listener {
         LinearLayout cb = new LinearLayout(this);
         cb.setOrientation(LinearLayout.HORIZONTAL);
         cb.setPadding(0, dp(8), 0, 0);
-        cb.addView(button("遥控 / 预览", new View.OnClickListener() {
+        btnRemote = button("遥控 / 预览", new View.OnClickListener() {
             @Override
             public void onClick(View v) {
                 startActivity(new Intent(MainActivity.this, RemoteActivity.class));
             }
-        }));
+        });
+        cb.addView(btnRemote);
         cb.addView(button("停止投屏", new View.OnClickListener() {
             @Override
             public void onClick(View v) {
@@ -237,6 +267,14 @@ public class MainActivity extends Activity implements RelayClient.Listener {
             }
         });
         set.addView(setAudio);
+        setGate = settingRow(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                Prefs.setGate(MainActivity.this, !Prefs.gate(MainActivity.this));
+                renderSettings();
+            }
+        });
+        set.addView(setGate);
         setRestart = settingRow(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
@@ -386,10 +424,12 @@ public class MainActivity extends Activity implements RelayClient.Listener {
         int st = client.castState;
         boolean active = st == RelayService.ST_CONNECTING || st == RelayService.ST_CASTING;
         castBar.setVisibility(active ? View.VISIBLE : View.GONE);
+        btnRemote.setVisibility(client.castMode == RelayService.MODE_VIRTUAL ? View.VISIBLE : View.GONE);
         if (active) {
             String head = (st == RelayService.ST_CASTING ? "● 正在投屏：" : "○ 正在启动：") + client.castLabel
                     + "  →  " + client.castTvName;
-            castText.setText(st == RelayService.ST_CONNECTING ? head + "\n" + client.castMsg : head);
+            boolean extra = client.castMsg.length() > 0 && !"投屏中".equals(client.castMsg);
+            castText.setText(st == RelayService.ST_CONNECTING || extra ? head + "\n" + client.castMsg : head);
             castText.setTextColor(st == RelayService.ST_CASTING ? C_GREEN : C_YELLOW);
         }
         boolean err = st == RelayService.ST_ERROR && client.castMsg.length() > 0;
@@ -413,8 +453,32 @@ public class MainActivity extends Activity implements RelayClient.Listener {
     private void renderSettings() {
         setQuality.setText("画质　" + Prefs.QUALITY_NAMES[Prefs.quality(this)] + "  ›");
         setAudio.setText("声音　" + Prefs.AUDIO_NAMES[Prefs.audio(this)] + "  ›");
-        setRestart.setText("投屏前重启该应用（推荐）　" + (Prefs.restart(this) ? "开" : "关")
-                + "\n保证应用在后台屏幕里重新启动，而不是留在手机前台");
+        setGate.setText("只投所选应用（镜像方式）　" + (Prefs.gate(this) ? "开" : "关")
+                + "\n你在手机上切到别的应用时，电视自动暂停，不会露出其他内容");
+        setRestart.setText("投屏前重启该应用（后台方式）　" + (Prefs.restart(this) ? "开" : "关")
+                + "\n后台方式必须让应用在后台屏幕里重新启动；想不重启就用镜像方式");
+        renderModeChips();
+    }
+
+    private void chooseMode(int m) {
+        if (Prefs.mode(this) == m) {
+            return;
+        }
+        Prefs.setMode(this, m);
+        renderModeChips();
+        if (client.isCasting()) {
+            client.restartCast();
+            toast("正在切换投屏方式…");
+        }
+    }
+
+    private void renderModeChips() {
+        boolean mirror = Prefs.mode(this) == RelayService.MODE_MIRROR;
+        chipMirror.setBackground(round(mirror ? C_ACCENT : 0xFF222A5E, 10));
+        chipVirtual.setBackground(round(mirror ? 0xFF222A5E : C_ACCENT, 10));
+        modeHint.setText(mirror
+                ? "应用就在手机上打开，不会重启，手机上照常滑动/点按；电视只显示所选应用，你切到别的应用电视自动暂停。"
+                : "应用在手机后台的虚拟屏幕里运行，手机前台可以做别的事；该应用会重启，用「遥控/预览」或电视遥控器操作它。");
     }
 
     private void renderTvs() {

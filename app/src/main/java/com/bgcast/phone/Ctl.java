@@ -72,6 +72,11 @@ final class Ctl {
         return b;
     }
 
+    /** ROTATE_DEVICE：切换横/竖屏（作用在被控制的那块屏上）。 */
+    static byte[] rotateDevice() {
+        return new byte[]{11};
+    }
+
     /** RESET_VIDEO：让编码器重启，立刻吐出新的 会话包 + 配置包 + 关键帧。 */
     static byte[] resetVideo() {
         return new byte[]{17};

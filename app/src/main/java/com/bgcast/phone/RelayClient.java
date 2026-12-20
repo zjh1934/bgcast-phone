@@ -52,6 +52,7 @@ final class RelayClient {
     volatile String castLabel;
     volatile String castTvName;
     volatile String castTvHost;
+    volatile int castMode = RelayService.MODE_MIRROR;
     private volatile int castTvPort = Proto.TV_PORT;
 
     private RelayClient(Context app) {
@@ -259,7 +260,10 @@ final class RelayClient {
             toast("中继服务还没就绪，请稍后再试");
             return;
         }
-        int[] q = Prefs.QUALITY[Prefs.quality(app)];
+        int qi = Prefs.quality(app);
+        int[] q = Prefs.QUALITY[qi];
+        int mode = Prefs.mode(app);
+        castMode = mode;
         castPkg = pkg;
         lastPkg = pkg;
         castLabel = label;
@@ -269,8 +273,14 @@ final class RelayClient {
         castState = RelayService.ST_CONNECTING;
         castMsg = "正在连接电视…";
         try {
-            r.startCast(host, port, Prefs.pin(app, host), app.getApplicationInfo().sourceDir, pkg, label,
-                    q[0], q[1], q[2], q[3], q[4], Prefs.audio(app), Prefs.restart(app));
+            if (mode == RelayService.MODE_MIRROR) {
+                // 镜像：宽度位传「长边上限」，不建虚拟屏，也不会重启应用
+                r.startCast(host, port, Prefs.pin(app, host), app.getApplicationInfo().sourceDir, pkg, label,
+                        Prefs.MIRROR_MAX[qi], 0, 0, q[3], q[4], Prefs.audio(app), false, mode, Prefs.gate(app));
+            } else {
+                r.startCast(host, port, Prefs.pin(app, host), app.getApplicationInfo().sourceDir, pkg, label,
+                        q[0], q[1], q[2], q[3], q[4], Prefs.audio(app), Prefs.restart(app), mode, false);
+            }
             CastService.start(app, label + " → " + tvName);
         } catch (RemoteException e) {
             castState = RelayService.ST_ERROR;
@@ -341,6 +351,45 @@ final class RelayClient {
         castState = RelayService.ST_IDLE;
         CastService.stop(app);
         notifyChanged();
+    }
+
+    /** 切换投屏方式后，用同一个应用、同一台电视重新开始。 */
+    void restartCast() {
+        final String host = castTvHost;
+        final int port = castTvPort;
+        final String name = castTvName;
+        final String pkg = lastPkg;
+        final String label = castLabel;
+        if (host == null || pkg == null) {
+            return;
+        }
+        stopCast();
+        main.postDelayed(new Runnable() {
+            @Override
+            public void run() {
+                startCast(host, port, name, pkg, label);
+            }
+        }, 700);
+    }
+
+    void gesture(int kind, float u, float v) {
+        IRelayService r = relay;
+        if (r != null) {
+            try {
+                r.gesture(kind, u, v);
+            } catch (RemoteException ignored) {
+            }
+        }
+    }
+
+    void rotateScreen() {
+        IRelayService r = relay;
+        if (r != null) {
+            try {
+                r.rotateScreen();
+            } catch (RemoteException ignored) {
+            }
+        }
     }
 
     void touch(int action, float u, float v) {

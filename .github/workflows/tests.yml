@@ -1,0 +1,27 @@
+name: 协议与中继逻辑测试
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 检出电视端（联调测试要用）
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ github.repository_owner }}/bgcast-tv
+          path: tv
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: 运行测试（假 scrcpy 服务端 + 假电视 + 真实中继/电视核心）
+        run: sudo env "PATH=$PATH" bash dev-tools/run-tests.sh . tv

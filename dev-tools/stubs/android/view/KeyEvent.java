@@ -1,0 +1,7 @@
+package android.view;
+public class KeyEvent { public static final int ACTION_DOWN = 0; public static final int ACTION_UP = 1;
+ public static final int KEYCODE_BACK = 4; public static final int KEYCODE_VOLUME_UP = 24; public static final int KEYCODE_VOLUME_DOWN = 25; public static final int KEYCODE_VOLUME_MUTE = 164; public static final int KEYCODE_HOME = 3; public static final int KEYCODE_POWER = 26;
+ public static final int KEYCODE_TV_POWER = 177; public static final int KEYCODE_TV_INPUT = 178; public static final int KEYCODE_SETTINGS = 176; public static final int KEYCODE_APP_SWITCH = 187;
+  public static final int KEYCODE_DPAD_CENTER = 23; public static final int KEYCODE_ENTER = 66; public static final int KEYCODE_NUMPAD_ENTER = 160; public static final int KEYCODE_DPAD_UP = 19; public static final int KEYCODE_DPAD_DOWN = 20; public static final int KEYCODE_DPAD_LEFT = 21; public static final int KEYCODE_DPAD_RIGHT = 22;
+ public static final int KEYCODE_MENU = 82; public static final int KEYCODE_INFO = 165; public static final int KEYCODE_PROG_RED = 183; public static final int KEYCODE_STAR = 17; public static final int KEYCODE_CHANNEL_UP = 166; public static final int KEYCODE_CHANNEL_DOWN = 167; public static final int KEYCODE_PAGE_UP = 92; public static final int KEYCODE_PAGE_DOWN = 93;
+ public native int getKeyCode(); public native int getAction(); public native int getRepeatCount(); }

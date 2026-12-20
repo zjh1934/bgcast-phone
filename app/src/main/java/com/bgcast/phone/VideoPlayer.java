@@ -229,7 +229,8 @@ final class VideoPlayer implements Runnable {
             requestKey(); // 解码器输入满了：丢这一帧并请求新的关键帧
             return;
         }
-        ByteBuffer in = codec.getInputBuffer(idx);
+        // getInputBuffer(int) 是 API21+，老电视(4.4/API19)必须用 getInputBuffers()[idx]
+        ByteBuffer in = Build.VERSION.SDK_INT >= 21 ? codec.getInputBuffer(idx) : codec.getInputBuffers()[idx];
         if (in == null || in.capacity() < p.len) {
             throw new IllegalStateException("frame too large: " + p.len);
         }
