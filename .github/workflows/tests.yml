@@ -24,4 +24,18 @@ jobs:
           java-version: '17'
 
       - name: 运行测试（假 scrcpy 服务端 + 假电视 + 真实中继/电视核心）
-        run: sudo env "PATH=$PATH" bash dev-tools/run-tests.sh . tv
+        shell: bash
+        run: |
+          sudo env "PATH=$PATH" bash dev-tools/run-tests.sh . tv 2>&1 | tee tests.log
+
+      - name: 保存测试日志到 ci-test-log 分支
+        if: always()
+        shell: bash
+        run: |
+          mkdir -p /tmp/ci-logs && cp tests.log /tmp/ci-logs/tests.log 2>/dev/null || echo "（没有生成 tests.log）" > /tmp/ci-logs/tests.log
+          echo "run #${{ github.run_number }} sha ${{ github.sha }} status ${{ job.status }}" > /tmp/ci-logs/STATUS.txt
+          cd /tmp/ci-logs
+          git init -q && git checkout -q -b ci-test-log
+          git add -A
+          git -c user.name=ci -c user.email=ci@users.noreply.github.com commit -q -m "test log #${{ github.run_number }} ${{ job.status }}"
+          git push -q -f "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" ci-test-log
