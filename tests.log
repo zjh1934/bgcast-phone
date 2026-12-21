@@ -1,0 +1,30 @@
+生成接口桩 com.bgcast.phone.IRelayCallback (1 个方法)
+生成接口桩 com.bgcast.phone.IRelayService (15 个方法)
+
+######## 0. 编译检查（对着 Android/Shizuku 接口桩，AIDL 桩由 .aidl 自动生成）
+
+######## 1. 手机中继（假 scrcpy + 假电视）
+--- com.bgcast.phone.RelayHarness normal
+ALL PASSED
+--- com.bgcast.phone.RelayHarness badpin
+ALL PASSED
+--- com.bgcast.phone.RelayHarness tvdrop
+ALL PASSED
+--- com.bgcast.phone.RelayHarness normal
+ALL PASSED
+--- com.bgcast.phone.RelayHarness2 mirror
+ALL PASSED
+--- com.bgcast.phone.RelayHarness2 mirrorB
+ALL PASSED
+--- com.bgcast.phone.RelayHarness2 virtual2
+ALL PASSED
+--- com.bgcast.phone.RelayHarness2 unreliable
+ALL PASSED
+
+######## 2. 单元：H.264 配置拆分 / 字节工具
+ALL PASSED
+
+######## 3. 集成：真实中继 ↔ 真实电视端核心
+ALL PASSED
+
+=== 全部通过 ===
