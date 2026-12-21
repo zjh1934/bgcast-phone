@@ -17,9 +17,16 @@ printf '#!/bin/sh\necho "input $@" >> %s/input.log\n' "$W" > /usr/local/bin/inpu
 cat > /usr/local/bin/dumpsys <<'EOT'
 #!/bin/sh
 FG=$(cat /tmp/harness/fg 2>/dev/null || echo com.example.video)
-echo "  Display #0 (activities from top to bottom):"
-echo "    topResumedActivity=ActivityRecord{1a2b3c u0 $FG/.MainActivity t12}"
-echo "    mResumedActivity: ActivityRecord{1a2b3c u0 $FG/.MainActivity t12}"
+case "$1" in
+  activity)
+    [ -f /tmp/harness/fg-broken ] && exit 0      # 模拟「activity 的输出格式变了」，逼中继走 dumpsys window 兜底
+    echo "  Display #0 (activities from top to bottom):"
+    echo "    topResumedActivity=ActivityRecord{1a2b3c u0 $FG/.MainActivity t12}"
+    echo "    mResumedActivity: ActivityRecord{1a2b3c u0 $FG/.MainActivity t12}" ;;
+  window)
+    echo "  mCurrentFocus=Window{4d5e6f u0 $FG/$FG.MainActivity}"
+    echo "  mFocusedApp=ActivityRecord{1a2b3c u0 $FG/.MainActivity t12}" ;;
+esac
 EOT
 printf '#!/bin/sh\necho "wm $@" >> %s/wm.log\n' "$W" > /usr/local/bin/wm
 cat > /usr/local/bin/settings <<'EOT'
@@ -56,6 +63,7 @@ run com.bgcast.phone.RelayHarness badpin X=1
 run com.bgcast.phone.RelayHarness tvdrop X=1
 run com.bgcast.phone.RelayHarness normal FAKE_FAIL_FULL=1     # 首轮完整参数被拒 → 自动改用精简参数
 run com.bgcast.phone.RelayHarness2 mirror X=1                 # 镜像 + 只投所选应用(暂停/继续) + 手势 + 横竖屏
+run com.bgcast.phone.RelayHarness2 mirrorB X=1                # activity 输出取不到 → 用 dumpsys window 兜底，暂停/继续照常
 run com.bgcast.phone.RelayHarness2 virtual2 X=1               # 后台虚拟屏：手势 + 横竖屏
 run com.bgcast.phone.RelayHarness2 unreliable X=1             # 前台检测不可靠 → 自动放弃限制
 

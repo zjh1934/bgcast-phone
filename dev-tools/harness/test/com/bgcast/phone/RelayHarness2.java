@@ -69,7 +69,8 @@ public class RelayHarness2 {
         RelayService relay = new RelayService();
         relay.setCallback(new IRelayCallback.Stub() { public void onState(int st, String m) { states.add(st + ":" + m.split("\n")[0]); } });
 
-        boolean mirror = mode.equals("mirror") || mode.equals("unreliable");
+        boolean mirror = mode.equals("mirror") || mode.equals("unreliable") || mode.equals("mirrorB");
+        if (mode.equals("mirrorB")) write("/tmp/harness/fg-broken", "1"); else Files.deleteIfExists(Paths.get("/tmp/harness/fg-broken"));
         if (mode.equals("unreliable")) write("/tmp/harness/fg", "com.never.target");
         System.out.println("== startCast (" + (mirror ? "镜像+只投所选应用" : "后台虚拟屏") + ")");
         if (mirror) relay.startCast("127.0.0.1", tvServer.getLocalPort(), PIN, apk.getPath(), "com.example.video", "测试应用", 1280, 0, 0, 6000000, 30, 0, false, 1, true);

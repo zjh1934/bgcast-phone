@@ -274,16 +274,28 @@ public class RelayService extends IRelayService.Stub {
         }
     }
 
-    private static final Pattern FG_PATTERN = Pattern.compile("ActivityRecord\\{[0-9a-fA-F]+ u\\d+ ([A-Za-z0-9_.]+)/");
+    private static final Pattern FG_PATTERN =
+            Pattern.compile("(?:ActivityRecord|Window)\\{[0-9a-fA-F]+ u\\d+ ([A-Za-z0-9_.]+)/");
 
-    /** 当前前台应用的包名；取不到返回 null。 */
+    /** 取前台应用包名的几种办法，按顺序试，哪个有结果用哪个（Android 13~15 的输出格式各不相同）。 */
+    private static final String[] FG_COMMANDS = {
+            "dumpsys activity activities | grep -m1 -E 'topResumedActivity=|ResumedActivity:'",
+            "dumpsys window | grep -m1 -E 'mCurrentFocus=|mFocusedApp='",
+    };
+
+    /** 当前前台应用的包名；所有办法都取不到返回 null。 */
     private static String foregroundPackage() {
-        String out = sh("dumpsys activity activities | grep -m1 -E 'topResumedActivity|mResumedActivity'", 2500);
-        if (out == null || out.length() == 0) {
-            return null;
+        for (String cmd : FG_COMMANDS) {
+            String out = sh(cmd, 2500);
+            if (out == null || out.length() == 0) {
+                continue;
+            }
+            Matcher m = FG_PATTERN.matcher(out);
+            if (m.find()) {
+                return m.group(1);
+            }
         }
-        Matcher m = FG_PATTERN.matcher(out);
-        return m.find() ? m.group(1) : null;
+        return null;
     }
 
     private static byte[] wire(int type, byte[] payload) {
@@ -861,7 +873,7 @@ public class RelayService extends IRelayService.Stub {
             int unknown = 0;
             while (!closed) {
                 try {
-                    Thread.sleep(700);
+                    Thread.sleep(unknown >= 5 ? 3000 : 700); // 连续取不到就放慢探测，取到了再恢复
                 } catch (InterruptedException e) {
                     return;
                 }
@@ -872,10 +884,13 @@ public class RelayService extends IRelayService.Stub {
                 if (pkg == null) {
                     unknown++;
                     if (unknown == 5) {
-                        log("无法判断前台应用，镜像不做「只投所选应用」限制");
+                        log("无法判断前台应用，镜像暂不做「只投所选应用」限制");
                         setPaused(false);
                     }
                     continue;
+                }
+                if (unknown >= 5) {
+                    log("前台检测恢复");
                 }
                 unknown = 0;
                 if (pkg.startsWith("com.android.systemui")) {
